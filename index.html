@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Интерактивная визуализация SDF Нормалей</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <style>
+        body { font-family: 'Inter', sans-serif; margin: 0; overflow: hidden; background-color: #020617; }
+        #canvas-container { width: 100vw; height: 100vh; position: absolute; top: 0; left: 0; z-index: 0; }
+        .ui-layer { position: relative; z-index: 10; pointer-events: none; }
+        .interactive-panel { pointer-events: auto; background: rgba(15, 23, 42, 0.85); backdrop-filter: blur(12px); border: 1px solid #334155; }
+        .math-font { font-family: 'Fira Code', monospace; }
+        
+        /* Стилизация ползунков */
+        input[type=range] { -webkit-appearance: none; width: 100%; background: transparent; }
+        input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; height: 16px; width: 16px; border-radius: 50%; background: #38bdf8; cursor: pointer; margin-top: -6px; }
+        input[type=range]::-webkit-slider-runnable-track { width: 100%; height: 4px; cursor: pointer; background: #334155; border-radius: 2px; }
+        input[type=range]:focus { outline: none; }
+        
+        /* Специфичные цвета для новых слайдеров */
+        #slider-adhesion::-webkit-slider-thumb { background: #10b981; }
+        #slider-curl::-webkit-slider-thumb { background: #a855f7; }
+        
+        /* Скроллбар для левой панели, если экран маленький */
+        .scrollable-panel { max-height: 100vh; overflow-y: auto; }
+        .scrollable-panel::-webkit-scrollbar { width: 6px; }
+        .scrollable-panel::-webkit-scrollbar-track { background: transparent; }
+        .scrollable-panel::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+    </style>
+</head>
+<body class="text-slate-200">
+
+    <div class="ui-layer flex justify-between w-full h-full p-6 absolute top-0 left-0">
+        
+        <!-- Левая панель: Управление -->
+        <div class="interactive-panel w-96 rounded-2xl p-6 shadow-2xl flex flex-col gap-5 h-max scrollable-panel">
+            <div>
+                <h1 class="text-2xl font-bold text-sky-400 mb-1">SDF & Частицы</h1>
+                <p class="text-sm text-slate-400">Векторная математика в реальном времени</p>
+            </div>
+
+            <!-- Управление деформацией -->
+            <div class="space-y-1">
+                <div class="flex justify-between items-center">
+                    <label class="text-sm font-semibold">Амплитуда деформации</label>
+                    <span id="amp-val" class="math-font text-sky-400 text-sm">0.50</span>
+                </div>
+                <input type="range" id="slider-amp" min="0" max="1.5" step="0.01" value="0.5">
+            </div>
+
+            <!-- Управление шагом (Epsilon) для визуализации -->
+            <div class="space-y-1">
+                <div class="flex justify-between items-center">
+                    <label class="text-sm font-semibold">Шаг виз. сэмплов (ε)</label>
+                    <span id="eps-val" class="math-font text-sky-400 text-sm">0.200</span>
+                </div>
+                <input type="range" id="slider-eps" min="0.01" max="1.0" step="0.01" value="0.2">
+            </div>
+
+            <div class="h-px w-full bg-slate-700 my-1"></div>
+
+            <!-- Управление Прилипанием (Adhesion) -->
+            <div class="space-y-1">
+                <div class="flex justify-between items-center">
+                    <label class="text-sm font-semibold text-emerald-400">Прилипание частиц</label>
+                    <span id="adhesion-val" class="math-font text-emerald-400 text-sm">0.20</span>
+                </div>
+                <input type="range" id="slider-adhesion" min="0" max="1.0" step="0.01" value="0.2">
+                <p class="text-[10px] leading-tight text-slate-500 mt-1">-n * SDF(p)</p>
+            </div>
+
+            <!-- Управление Скольжением (Curl Noise) -->
+            <div class="space-y-1">
+                <div class="flex justify-between items-center">
+                    <label class="text-sm font-semibold text-purple-400">Сила скольжения (Curl)</label>
+                    <span id="curl-val" class="math-font text-purple-400 text-sm">1.00</span>
+                </div>
+                <input type="range" id="slider-curl" min="0" max="3.0" step="0.01" value="1.0">
+                <p class="text-[10px] leading-tight text-slate-500 mt-1">cross(noise3D, normal)</p>
+            </div>
+
+            <!-- Легенда -->
+            <div class="bg-slate-900 rounded-xl p-4 border border-slate-700 space-y-2 mt-2">
+                <h3 class="text-xs uppercase tracking-wider text-slate-500 font-bold mb-2">Объекты</h3>
+                <div class="flex items-center gap-3 text-xs"><div class="w-3 h-3 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.8)]"></div> База <span class="math-font text-[10px] text-slate-400">p</span></div>
+                <div class="flex items-center gap-3 text-xs"><div class="w-3 h-3 rounded-full bg-red-500"></div> +X <span class="math-font text-[10px] text-slate-400">p + vec3(ε,0,0)</span></div>
+                <div class="flex items-center gap-3 text-xs"><div class="w-3 h-3 rounded-full bg-green-500"></div> +Y <span class="math-font text-[10px] text-slate-400">p + vec3(0,ε,0)</span></div>
+                <div class="flex items-center gap-3 text-xs"><div class="w-3 h-3 rounded-full bg-blue-500"></div> +Z <span class="math-font text-[10px] text-slate-400">p + vec3(0,0,ε)</span></div>
+                <div class="flex items-center gap-3 text-xs border-t border-slate-700 pt-2"><div class="w-3 h-3 rounded-full bg-purple-500 opacity-70"></div> 10000 Частиц (Live)</div>
+            </div>
+        </div>
+
+        <!-- Правая панель: Математика в реальном времени -->
+        <div class="interactive-panel w-80 rounded-2xl p-6 shadow-2xl h-max hidden md:block">
+            <h2 class="text-sm uppercase tracking-wider text-slate-400 font-bold mb-4">Инспектор Нормали</h2>
+            
+            <div class="space-y-4 math-font text-sm">
+                <div class="flex justify-between">
+                    <span class="text-slate-300">SDF(p) <span class="text-slate-500">база</span>:</span>
+                    <span id="val-base" class="text-white">0.000</span>
+                </div>
+                
+                <div class="h-px w-full bg-slate-700 my-2"></div>
+                
+                <div class="flex justify-between">
+                    <span class="text-red-400">SDF(p+X) - d:</span>
+                    <span id="val-dx" class="text-red-400">0.000</span>
+                </div>
+                <div class="flex justify-between">
+                    <span class="text-green-400">SDF(p+Y) - d:</span>
+                    <span id="val-dy" class="text-green-400">0.000</span>
+                </div>
+                <div class="flex justify-between">
+                    <span class="text-blue-400">SDF(p+Z) - d:</span>
+                    <span id="val-dz" class="text-blue-400">0.000</span>
+                </div>
+                
+                <div class="h-px w-full bg-slate-700 my-2"></div>
+                
+                <div class="text-slate-300 mb-2">Итоговая Нормаль:</div>
+                <div class="grid grid-cols-3 gap-2 text-center text-xs">
+                    <div class="bg-slate-900 rounded p-1 border border-slate-700">
+                        <div class="text-slate-500">X</div>
+                        <div id="norm-x" class="text-cyan-400">0.00</div>
+                    </div>
+                    <div class="bg-slate-900 rounded p-1 border border-slate-700">
+                        <div class="text-slate-500">Y</div>
+                        <div id="norm-y" class="text-cyan-400">0.00</div>
+                    </div>
+                    <div class="bg-slate-900 rounded p-1 border border-slate-700">
+                        <div class="text-slate-500">Z</div>
+                        <div id="norm-z" class="text-cyan-400">0.00</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- Контейнер для WebGL -->
+    <div id="canvas-container"></div>
+
+    <script>
+        // --- 1. НАСТРОЙКА СЦЕНЫ THREE.JS ---
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x020617, 0.04);
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.set(7, 5, 9);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        container.appendChild(renderer.domElement);
+
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.minDistance = 3;
+        controls.maxDistance = 25;
+
+        // Освещение
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.15);
+        scene.add(ambientLight);
+        
+        const dirLight = new THREE.DirectionalLight(0x38bdf8, 1.2);
+        dirLight.position.set(5, 10, 7);
+        scene.add(dirLight);
+
+        const backLight = new THREE.DirectionalLight(0xa855f7, 0.8);
+        backLight.position.set(-5, -5, -7);
+        scene.add(backLight);
+
+        // --- 2. КОНФИГ И МАТЕМАТИКА SDF ---
+        let config = {
+            amplitude: 0.5,
+            epsilon: 0.2, // Для визуализатора
+            adhesion: 0.2,
+            curl: 1.0,
+            time: 0
+        };
+
+        // Базовый шум для деформации геометрии
+        function getNoise(p) {
+            const freq = 3;
+            const t = config.time * 0.2;
+            // Нормализуем, чтобы форма волн не зависела от удаления от центра
+            const pNorm = p.clone().normalize();
+            const x = pNorm.x * freq;
+            const y = pNorm.y * freq;
+            const z = pNorm.z * freq;
+            return Math.sin(x + t) * Math.cos(y + t) * Math.sin(z + t);
+        }
+
+        // Шум векторного поля (для создания эффекта завихрений)
+        function getCurlNoiseVec(p, t) {
+            const freq = 3;
+            const x = p.x * freq; 
+            const y = p.y * freq; 
+            const z = p.z * freq;
+            return new THREE.Vector3(
+                Math.sin(y + t) * Math.cos(z + t * 0.5),
+                Math.sin(z + t) * Math.cos(x + t * 0.5),
+                Math.sin(x + t) * Math.cos(y + t * 0.5)
+            );
+        }
+
+        // Функция SDF 
+        const sphereRadius = 2.5;
+        function mapSDF(p) {
+            return p.length() - sphereRadius - getNoise(p) * config.amplitude;
+        }
+
+        // Быстрый расчет нормали для частиц (с очень малым точным эпсилоном)
+        function getFastNormal(p) {
+            const e = 0.005;
+            const d = mapSDF(p);
+            const dx = mapSDF(new THREE.Vector3(p.x + e, p.y, p.z));
+            const dy = mapSDF(new THREE.Vector3(p.x, p.y + e, p.z));
+            const dz = mapSDF(new THREE.Vector3(p.x, p.y, p.z + e));
+            return new THREE.Vector3(dx - d, dy - d, dz - d).normalize();
+        }
+
+        // --- 3. ГЕОМЕТРИЯ (Сфера) ---
+        const geometry = new THREE.SphereGeometry(sphereRadius, 128, 128);
+        const originalPositions = geometry.attributes.position.clone();
+
+        const material = new THREE.MeshStandardMaterial({
+            color: 0x0f172a,
+            roughness: 0.6,
+            metalness: 0.3,
+            flatShading: true,
+            transparent: true,
+            opacity: 0.9
+        });
+        const mesh = new THREE.Mesh(geometry, material);
+        scene.add(mesh);
+
+        const wireframeMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, wireframe: true, transparent: true, opacity: 0.1 });
+        const wireframeMesh = new THREE.Mesh(geometry, wireframeMat);
+        scene.add(wireframeMesh);
+
+
+        // --- 4. ЧАСТИЦЫ (10000 шт, жизненный цикл 1 сек) ---
+        const particleCount = 10000;
+        const pGeo = new THREE.BufferGeometry();
+        const pPos = new Float32Array(particleCount * 3);
+        const pCol = new Float32Array(particleCount * 3);
+        const pVel = []; 
+        const pAge = new Float32Array(particleCount);
+
+        for(let i = 0; i < particleCount; i++) {
+            // Спавним случайным образом на сфере чуть большего радиуса (+0.5)
+            const u = Math.random();
+            const v = Math.random();
+            const theta = 2 * Math.PI * u;
+            const phi = Math.acos(2 * v - 1);
+            const r = sphereRadius + 0.5;
+            
+            pPos[i*3] = r * Math.sin(phi) * Math.cos(theta); 
+            pPos[i*3+1] = r * Math.sin(phi) * Math.sin(theta); 
+            pPos[i*3+2] = r * Math.cos(phi);
+            
+            // Базовый фиолетовый цвет
+            pCol[i*3] = 0.66;
+            pCol[i*3+1] = 0.33;
+            pCol[i*3+2] = 0.97;
+
+            pVel.push(new THREE.Vector3(0,0,0));
+            // Каждой частице даем случайный начальный возраст от 0 до 1
+            // чтобы они не умирали и не рождались одновременно все сразу
+            pAge[i] = Math.random(); 
+        }
+
+        pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+        pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
+        
+        // Включаем поддержку vertexColors для индивидуального затухания частиц
+        const pMat = new THREE.PointsMaterial({ 
+            size: 0.1, 
+            transparent: true, 
+            opacity: 0.9,
+            blending: THREE.AdditiveBlending,
+            vertexColors: true
+        });
+        const particles = new THREE.Points(pGeo, pMat);
+        scene.add(particles);
+
+
+        // --- 5. ВИЗУАЛИЗАТОРЫ ИНСПЕКТОРА ---
+        function createMarker(color, size = 0.08) {
+            const geo = new THREE.SphereGeometry(size, 16, 16);
+            const mat = new THREE.MeshBasicMaterial({ color: color, depthTest: false });
+            const m = new THREE.Mesh(geo, mat);
+            m.renderOrder = 999;
+            scene.add(m);
+            return m;
+        }
+
+        const pointBase = createMarker(0xffffff, 0.1); 
+        const pointX = createMarker(0xff4444);         
+        const pointY = createMarker(0x44ff44);         
+        const pointZ = createMarker(0x4444ff);         
+
+        const lineMatX = new THREE.LineBasicMaterial({ color: 0xff4444, depthTest: false, transparent: true, opacity: 0.6 });
+        const lineMatY = new THREE.LineBasicMaterial({ color: 0x44ff44, depthTest: false, transparent: true, opacity: 0.6 });
+        const lineMatZ = new THREE.LineBasicMaterial({ color: 0x4444ff, depthTest: false, transparent: true, opacity: 0.6 });
+        
+        const lineX = new THREE.Line(new THREE.BufferGeometry(), lineMatX);
+        const lineY = new THREE.Line(new THREE.BufferGeometry(), lineMatY);
+        const lineZ = new THREE.Line(new THREE.BufferGeometry(), lineMatZ);
+        lineX.renderOrder = lineY.renderOrder = lineZ.renderOrder = 998;
+        scene.add(lineX, lineY, lineZ);
+
+        const normalArrow = new THREE.ArrowHelper(new THREE.Vector3(0,1,0), new THREE.Vector3(0,0,0), 1.5, 0x00ffff, 0.3, 0.15);
+        normalArrow.line.material.depthTest = false;
+        normalArrow.cone.material.depthTest = false;
+        normalArrow.line.renderOrder = 999;
+        normalArrow.cone.renderOrder = 999;
+        scene.add(normalArrow);
+
+
+        // --- 6. UI СОБЫТИЯ ---
+        const bindSlider = (id, objKey, valId, fixed) => {
+            document.getElementById(id).addEventListener('input', (e) => {
+                config[objKey] = parseFloat(e.target.value);
+                document.getElementById(valId).innerText = config[objKey].toFixed(fixed);
+            });
+        };
+        bindSlider('slider-amp', 'amplitude', 'amp-val', 2);
+        bindSlider('slider-eps', 'epsilon', 'eps-val', 3);
+        bindSlider('slider-adhesion', 'adhesion', 'adhesion-val', 2);
+        bindSlider('slider-curl', 'curl', 'curl-val', 2);
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // --- 7. ГЛАВНЫЙ ЦИКЛ АНИМАЦИИ ---
+        const clock = new THREE.Clock();
+        const tempVector = new THREE.Vector3();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            let delta = clock.getDelta();
+            if(delta > 0.1) delta = 0.1; // Ограничение скачков времени
+            config.time += delta;
+
+            // 7.1 ОБНОВЛЕНИЕ СФЕРЫ
+            const posAttr = geometry.attributes.position;
+            for (let i = 0; i < posAttr.count; i++) {
+                tempVector.fromBufferAttribute(originalPositions, i);
+                const noiseVal = getNoise(tempVector) * config.amplitude;
+                const nDir = tempVector.clone().normalize();
+                tempVector.add(nDir.multiplyScalar(noiseVal));
+                posAttr.setXYZ(i, tempVector.x, tempVector.y, tempVector.z);
+            }
+            posAttr.needsUpdate = true;
+            geometry.computeVertexNormals();
+
+            // 7.2 ИНСПЕКТОР (Точка, ползающая по сфере)
+            const orbitSpeed = config.time * 0.01;
+            const dir = new THREE.Vector3(Math.sin(orbitSpeed), Math.sin(orbitSpeed * 0.7) * 0.5, Math.cos(orbitSpeed)).normalize();
+            const surfacePoint = dir.clone().multiplyScalar(sphereRadius + getNoise(dir) * config.amplitude);
+
+            pointBase.position.copy(surfacePoint);
+
+            const eps = config.epsilon;
+            const dVis = mapSDF(surfacePoint);
+            const px = surfacePoint.clone().add(new THREE.Vector3(eps, 0, 0));
+            const py = surfacePoint.clone().add(new THREE.Vector3(0, eps, 0));
+            const pz = surfacePoint.clone().add(new THREE.Vector3(0, 0, eps));
+
+            const dx = mapSDF(px);
+            const dy = mapSDF(py);
+            const dz = mapSDF(pz);
+            const normal = new THREE.Vector3(dx - dVis, dy - dVis, dz - dVis).normalize();
+
+            pointX.position.copy(px); pointY.position.copy(py); pointZ.position.copy(pz);
+            lineX.geometry.setFromPoints([surfacePoint, px]);
+            lineY.geometry.setFromPoints([surfacePoint, py]);
+            lineZ.geometry.setFromPoints([surfacePoint, pz]);
+
+            normalArrow.position.copy(surfacePoint);
+            normalArrow.setDirection(normal);
+            normalArrow.setLength(1.5, 0.4, 0.15);
+
+            document.getElementById('val-base').innerText = dVis.toFixed(4);
+            document.getElementById('val-dx').innerText = (dx - dVis).toFixed(4);
+            document.getElementById('val-dy').innerText = (dy - dVis).toFixed(4);
+            document.getElementById('val-dz').innerText = (dz - dVis).toFixed(4);
+            document.getElementById('norm-x').innerText = normal.x.toFixed(2);
+            document.getElementById('norm-y').innerText = normal.y.toFixed(2);
+            document.getElementById('norm-z').innerText = normal.z.toFixed(2);
+
+            // 7.3 ЛОГИКА ЧАСТИЦ
+            const pPositions = particles.geometry.attributes.position.array;
+            const pColors = particles.geometry.attributes.color.array;
+            const dt = delta;
+            
+            for(let i = 0; i < particleCount; i++) {
+                // Увеличиваем возраст частицы
+                pAge[i] += dt;
+
+                // Перерождение частицы, если она прожила больше 1 секунды
+                if (pAge[i] > 1.0) {
+                    pAge[i] = 0.0; // Сброс возраста
+                    
+                    // Новая случайная точка на стартовой сфере
+                    const u = Math.random();
+                    const v = Math.random();
+                    const theta = 2 * Math.PI * u;
+                    const phi = Math.acos(2 * v - 1);
+                    const r = sphereRadius + 0.5;
+                    
+                    pPositions[i*3] = r * Math.sin(phi) * Math.cos(theta);
+                    pPositions[i*3+1] = r * Math.sin(phi) * Math.sin(theta);
+                    pPositions[i*3+2] = r * Math.cos(phi);
+                    
+                    pVel[i].set(0, 0, 0); // Сброс скорости
+                }
+
+                tempVector.set(pPositions[i*3], pPositions[i*3+1], pPositions[i*3+2]);
+                const vel = pVel[i];
+
+                // Дистанция и нормаль в текущей точке
+                const dist = mapSDF(tempVector);
+                const n = getFastNormal(tempVector);
+
+                // 1. Сила прилипания (толкает вдоль нормали обратно к поверхности)
+                // Если dist > 0 (снаружи), толкаем внутрь (-n). Если dist < 0 (внутри), толкаем наружу.
+                const adhesionForce = n.clone().multiplyScalar(-dist * config.adhesion * 15.0);
+
+                // 2. Сила Curl (скольжение)
+                const noiseVec = getCurlNoiseVec(tempVector, config.time);
+                // Векторное произведение дает вектор, идеально параллельный поверхности
+                const tangent = new THREE.Vector3().crossVectors(noiseVec, n).normalize();
+                const curlForce = tangent.multiplyScalar(config.curl * 1.0);
+
+                // Интеграция
+                vel.add(adhesionForce).add(curlForce);
+                vel.multiplyScalar(0.85); // Трение (damping)
+
+                tempVector.addScaledVector(vel, dt);
+
+                pPositions[i*3] = tempVector.x;
+                pPositions[i*3+1] = tempVector.y;
+                pPositions[i*3+2] = tempVector.z;
+
+                // Плавное появление и затухание (Синусоида: 0 -> 1 -> 0)
+                const lifePhase = Math.sin(pAge[i] * Math.PI); 
+                pColors[i*3] = 0.66 * lifePhase;
+                pColors[i*3+1] = 0.33 * lifePhase;
+                pColors[i*3+2] = 0.97 * lifePhase;
+            }
+            particles.geometry.attributes.position.needsUpdate = true;
+            particles.geometry.attributes.color.needsUpdate = true;
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        animate();
+    </script>
+</body>
+</html>
